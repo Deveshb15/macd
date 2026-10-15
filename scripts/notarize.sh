@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds a Developer ID–signed release, notarizes it, and produces a stapled DMG.
+# Builds a Developer ID–signed release, notarizes it, and produces a stapled, styled DMG.
 #
 # Requires:
 #   NOTARY_PROFILE     a keychain profile created with:
@@ -62,12 +62,7 @@ xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath "$EXPORT" -exportO
 
 codesign --verify --deep --strict --verbose=2 "$APP"
 
-rm -f "$DMG"
-STAGING="$TMP/dmg"
-mkdir "$STAGING"
-cp -R "$APP" "$STAGING/mac'd.app"
-ln -s /Applications "$STAGING/Applications"
-hdiutil create -volname "mac'd" -srcfolder "$STAGING" -ov -format UDZO "$DMG"
+scripts/make-dmg.sh "$APP" "$DMG"
 codesign --sign "$IDENTITY" --timestamp "$DMG"
 
 xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait

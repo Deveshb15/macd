@@ -64,6 +64,10 @@ Requires macOS 15 or later. CPU temperature reads Apple Silicon's sensors direct
 2. Open it and drag mac'd into Applications.
 3. Open mac'd from Applications. It lives in the menu bar — there's no Dock icon or window.
 
+<p align="center">
+  <img src="assets/install-window.png" width="560" alt="The install window: mac'd's icon, an amber arrow, and the Applications folder on a dark Disk Map background, with the text 'Drag mac'd into Applications. Open it from Applications. It lives in your menu bar.'">
+</p>
+
 mac'd is signed with a Developer ID and notarized by Apple, so it opens without a Gatekeeper
 warning. The first Disk Map scan asks for access to Desktop, Documents, and Downloads, and
 shows how to grant Full Disk Access for folders like Mail that need it.
@@ -89,13 +93,21 @@ The test suite covers the scanner, the treemap layout, classification, every rem
 rule, and the cleanup preview parser — run it after any change to `Macd/DiskMap` or
 `Macd/Mole`.
 
-`scripts/generate-icon.swift` draws the app icon into the asset catalog; re-run it after
-changing the design.
+`scripts/generate-art.swift` draws the app icon into the asset catalog, and the install
+window's background when the DMG is built. Re-run it after changing the icon design.
+
+To preview the install window without signing anything, build a DMG from the Debug app:
+
+```bash
+scripts/make-dmg.sh build/dd/Build/Products/Debug/Macd.app build/preview.dmg
+```
 
 ## Release
 
 One-time setup on the release Mac:
 
+- `brew install create-dmg`. It lays out the install window through Finder, so run releases
+  from a logged-in session. The first run asks to let your terminal control Finder.
 - The `Developer ID Application` certificate for team `728M4WMSGG` in the login keychain.
 - A notary profile:
   `xcrun notarytool store-credentials macd-notary --apple-id <email> --team-id 728M4WMSGG`.
