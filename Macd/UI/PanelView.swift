@@ -19,6 +19,9 @@ struct PanelView: View {
                 .padding(5)
                 Divider().padding(.horizontal, 10)
                 VStack(spacing: 0) {
+                    MenuRow(title: "Check for Updates…", trailing: model.updater.availableVersion.map { "\($0) available" }) {
+                        model.updater.checkForUpdates()
+                    }
                     MenuRow(title: "Settings…") { open(WindowID.settings) }
                     MenuRow(title: "Quit mac'd", trailing: "⌘Q") { NSApplication.shared.terminate(nil) }
                         .keyboardShortcut("q")

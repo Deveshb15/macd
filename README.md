@@ -13,8 +13,12 @@ No terminal, no Homebrew. Cleaning is powered by a bundled copy of
   <img src="assets/menu-bar.png" width="420" alt="The menu bar panel: CPU temperature, memory used of total, disk free of total, then Free Up Space, Disk Map, Settings, and Quit">
 </p>
 
-**Everything stays on your Mac.** mac'd makes no network requests: no accounts, analytics,
-crash reporting, or update checks. Scans, the saved disk map, and cleanup all happen locally.
+**Everything stays on your Mac.** No accounts, analytics, or crash reporting. The only network
+request mac'd makes is the update check, and it asks before doing that automatically. Scans,
+the saved disk map, and cleanup all happen locally.
+
+**[Download mac'd](https://github.com/Deveshb15/macd/releases/latest/download/macd.dmg)** —
+macOS 15 or later, signed and notarized.
 
 ## Features
 
@@ -34,13 +38,19 @@ crash reporting, or update checks. Scans, the saved disk map, and cleanup all ha
 - **Worth a Look** — the biggest reclaimable folders, stale agent worktrees, and abandoned
   experiments, surfaced automatically.
 - **Low-space alert** — a notification when free space drops below a threshold you set.
+- **Updates** — Check for Updates… in the menu. Every update is signature-checked before it
+  installs.
 
 Requires macOS 15 or later. CPU temperature reads Apple Silicon's sensors directly.
 
 ## Privacy
 
-- mac'd never connects to the internet. The only links in the app (Mole's source and license,
-  in Settings) open in your browser only when you click them.
+- The update check is mac'd's only network request: it fetches a small file from this repo's
+  GitHub Releases that names the latest version. On the second launch mac'd asks whether to
+  check automatically; change that any time in Settings › General. The check sends no system
+  profile, and GitHub sees it like any download.
+- The other links in the app (Mole's source and license, in Settings) open in your browser
+  only when you click them.
 - The bundled Mole is only ever run as `mole clean` and `mole clean --dry-run`, which work on
   local files. Mole's own update check runs only from its interactive menu, which mac'd never
   opens.
@@ -50,7 +60,15 @@ Requires macOS 15 or later. CPU temperature reads Apple Silicon's sensors direct
 
 ## Install
 
-There's no signed release yet — build it from source:
+1. Download **[macd.dmg](https://github.com/Deveshb15/macd/releases/latest/download/macd.dmg)**.
+2. Open it and drag mac'd into Applications.
+3. Open mac'd from Applications. It lives in the menu bar — there's no Dock icon or window.
+
+mac'd is signed with a Developer ID and notarized by Apple, so it opens without a Gatekeeper
+warning. The first Disk Map scan asks for access to Desktop, Documents, and Downloads, and
+shows how to grant Full Disk Access for folders like Mail that need it.
+
+## Develop
 
 ```bash
 brew install xcodegen
@@ -61,11 +79,7 @@ xcodegen generate         # creates Macd.xcodeproj from project.yml
 open Macd.xcodeproj
 ```
 
-Build and run the `Macd` scheme. The app requests access to Desktop, Documents, and
-Downloads on first scan, and shows how to grant Full Disk Access for folders like Mail that
-need it.
-
-## Develop
+Build and run the `Macd` scheme. Run the tests with:
 
 ```bash
 xcodebuild test -project Macd.xcodeproj -scheme Macd
@@ -75,13 +89,31 @@ The test suite covers the scanner, the treemap layout, classification, every rem
 rule, and the cleanup preview parser — run it after any change to `Macd/DiskMap` or
 `Macd/Mole`.
 
+`scripts/generate-icon.swift` draws the app icon into the asset catalog; re-run it after
+changing the design.
+
 ## Release
 
-```bash
-DEVELOPMENT_TEAM=ABCDE12345 NOTARY_PROFILE=macd-notary scripts/notarize.sh
-```
+One-time setup on the release Mac:
 
-Produces a signed, notarized, and stapled `build/macd.dmg`.
+- The `Developer ID Application` certificate for team `728M4WMSGG` in the login keychain.
+- A notary profile:
+  `xcrun notarytool store-credentials macd-notary --apple-id <email> --team-id 728M4WMSGG`.
+- mac'd's Sparkle signing key in the login keychain, under the `macd` account. Export a backup
+  with `generate_keys --account macd -x <file>` (Sparkle's tools are in
+  `build/release/SourcePackages/artifacts/sparkle/Sparkle/bin/` after a build) and keep it
+  somewhere safe. Without it, no future update can be signed.
+
+Each release:
+
+1. Bump `CFBundleShortVersionString` and `CFBundleVersion` in `project.yml`. Sparkle only
+   offers a build whose `CFBundleVersion` is higher than the installed one.
+2. Commit and push.
+3. Run `NOTARY_PROFILE=macd-notary scripts/release.sh`.
+
+That builds, notarizes, and staples `build/macd.dmg`, signs the update feed, and publishes a
+GitHub Release with the DMG, `appcast.xml`, and the bundled Mole's source. Installed copies
+find it through `releases/latest/download/appcast.xml`.
 
 ## Updating Mole
 
@@ -100,5 +132,7 @@ mac'd's own code is MIT-licensed — see [LICENSE](LICENSE).
 - **[disktree](https://github.com/tobi/disktree)** (MIT) is the model for the disk map —
   its scanning approach, treemap layout, classification rules, and removal safety rules are
   ported to Swift.
+- **[Sparkle](https://github.com/sparkle-project/Sparkle)** (MIT) checks for and installs
+  updates.
 
 Full notices and license text: `Macd/Resources/THIRD_PARTY_NOTICES.md`.

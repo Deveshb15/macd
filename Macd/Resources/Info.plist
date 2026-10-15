@@ -34,5 +34,9 @@
 	<string>mac'd measures the size of files in Downloads to show what is using disk space.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Bundles Mole (GPL-3.0) by tw93.</string>
+	<key>SUFeedURL</key>
+	<string>https://github.com/Deveshb15/macd/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>rni1fWv3XRfyYc9qzOFzQPuNTF0UpVkKIHuDHW26UpE=</string>
 </dict>
 </plist>

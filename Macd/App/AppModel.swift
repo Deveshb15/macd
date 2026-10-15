@@ -14,6 +14,7 @@ final class AppModel {
     let cleanFlow: CleanFlow
     let diskMap: DiskMapModel
     let moleVersion: String?
+    let updater = Updater()
 
     /// Set when something outside a view (a notification tap) needs a window opened.
     var windowRequest: WindowRequest?
@@ -47,6 +48,7 @@ final class AppModel {
         guard !Self.isRunningTests else { return }
         notifications.configure()
         metrics.start()
+        updater.start()
     }
 
     func freeUpSpaceFromNotification() {

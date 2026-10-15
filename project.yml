@@ -4,6 +4,10 @@ options:
   deploymentTarget:
     macOS: "15.0"
   createIntermediateGroups: true
+packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.0
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -17,6 +21,8 @@ targets:
     platform: macOS
     sources:
       - path: Macd
+    dependencies:
+      - package: Sparkle
     info:
       path: Macd/Resources/Info.plist
       properties:
@@ -31,6 +37,8 @@ targets:
         NSDesktopFolderUsageDescription: "mac'd measures the size of files on your Desktop to show what is using disk space."
         NSDocumentsFolderUsageDescription: "mac'd measures the size of files in Documents to show what is using disk space."
         NSDownloadsFolderUsageDescription: "mac'd measures the size of files in Downloads to show what is using disk space."
+        SUFeedURL: "https://github.com/Deveshb15/macd/releases/latest/download/appcast.xml"
+        SUPublicEDKey: "rni1fWv3XRfyYc9qzOFzQPuNTF0UpVkKIHuDHW26UpE="
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.devesh.macd
