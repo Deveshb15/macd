@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct MacdApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = AppModel()
 
     var body: some Scene {
@@ -29,6 +30,17 @@ struct MacdApp: App {
         }
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(.suppressed)
+    }
+}
+
+/// Reports mac'd being opened again while it runs (Finder, Spotlight, Launchpad). A menu bar
+/// app shows nothing on its own then, so `AppModel` answers with the welcome bubble.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    static let reopened = Notification.Name("com.devesh.macd.reopened")
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        NotificationCenter.default.post(name: Self.reopened, object: nil)
+        return true
     }
 }
 

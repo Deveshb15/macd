@@ -11,6 +11,7 @@ final class AppSettings {
         static let showDisk = "showDisk"
         static let lowSpaceAlertsEnabled = "lowSpaceAlertsEnabled"
         static let lowSpaceThresholdGB = "lowSpaceThresholdGB"
+        static let hasSeenWelcome = "hasSeenWelcome"
     }
 
     static let defaultThresholdGB = 20
@@ -22,6 +23,8 @@ final class AppSettings {
     var showDisk: Bool { didSet { defaults.set(showDisk, forKey: Key.showDisk) } }
     var lowSpaceAlertsEnabled: Bool { didSet { defaults.set(lowSpaceAlertsEnabled, forKey: Key.lowSpaceAlertsEnabled) } }
     var lowSpaceThresholdGB: Int { didSet { defaults.set(lowSpaceThresholdGB, forKey: Key.lowSpaceThresholdGB) } }
+    /// Set once the first-launch welcome bubble has been dismissed.
+    var hasSeenWelcome: Bool { didSet { defaults.set(hasSeenWelcome, forKey: Key.hasSeenWelcome) } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -37,6 +40,7 @@ final class AppSettings {
         showDisk = defaults.bool(forKey: Key.showDisk)
         lowSpaceAlertsEnabled = defaults.bool(forKey: Key.lowSpaceAlertsEnabled)
         lowSpaceThresholdGB = defaults.integer(forKey: Key.lowSpaceThresholdGB)
+        hasSeenWelcome = defaults.bool(forKey: Key.hasSeenWelcome)
     }
 
     /// The low-space threshold in bytes, or `nil` when alerts are off or the threshold is not positive.

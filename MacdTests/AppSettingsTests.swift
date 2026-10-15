@@ -20,6 +20,12 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(settings.lowSpaceAlertsEnabled)
         XCTAssertEqual(settings.lowSpaceThresholdGB, 20)
         XCTAssertEqual(settings.lowSpaceThresholdBytes, 20_000_000_000)
+        XCTAssertFalse(settings.hasSeenWelcome)
+    }
+
+    func testWelcomeIsRememberedAcrossLaunches() {
+        AppSettings(defaults: defaults).hasSeenWelcome = true
+        XCTAssertTrue(AppSettings(defaults: defaults).hasSeenWelcome)
     }
 
     func testChangesPersistAcrossInstances() {

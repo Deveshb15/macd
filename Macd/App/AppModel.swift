@@ -20,6 +20,7 @@ final class AppModel {
     var windowRequest: WindowRequest?
 
     @ObservationIgnored let notifications = NotificationCenterBridge()
+    @ObservationIgnored private let welcome = WelcomeBubble()
     @ObservationIgnored private var lowSpace: LowSpaceNotifier!
 
     init(settings: AppSettings = AppSettings()) {
@@ -49,6 +50,38 @@ final class AppModel {
         notifications.configure()
         metrics.start()
         updater.start()
+
+        NotificationCenter.default.addObserver(forName: AppDelegate.reopened, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.showWelcome() }
+        }
+        if !settings.hasSeenWelcome {
+            // Give MenuBarExtra a moment to put its item in the menu bar, so the bubble can point at it.
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(700))
+                self?.showWelcome()
+            }
+        }
+    }
+
+    /// Shows the welcome bubble: on first launch, and whenever mac'd is opened again while running.
+    func showWelcome() {
+        let firstTime = !settings.hasSeenWelcome
+        let readings = MenuBarText.compose(
+            metrics.snapshot,
+            showTemperature: settings.showTemperature,
+            showMemory: settings.showMemory,
+            showDisk: settings.showDisk
+        ) ?? "mac'd"
+        welcome.show(
+            readings: readings,
+            openAtLogin: firstTime || LaunchAtLogin.isEnabled,
+            lowSpaceAlerts: firstTime || settings.lowSpaceAlertsEnabled
+        ) { [weak self] openAtLogin, lowSpaceAlerts in
+            guard let self else { return }
+            settings.hasSeenWelcome = true
+            if openAtLogin != LaunchAtLogin.isEnabled { try? LaunchAtLogin.setEnabled(openAtLogin) }
+            setLowSpaceAlerts(lowSpaceAlerts)
+        }
     }
 
     func freeUpSpaceFromNotification() {
