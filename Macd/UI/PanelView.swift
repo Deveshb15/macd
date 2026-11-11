@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The dropdown panel: three readings, then actions laid out like a native menu.
+/// The dropdown panel: system readings, top apps, and native menu actions.
 struct PanelView: View {
     let model: AppModel
     @Environment(\.openWindow) private var openWindow
@@ -9,6 +9,10 @@ struct PanelView: View {
         VStack(alignment: .leading, spacing: 0) {
             if model.cleanFlow.state == .idle {
                 readings
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                Divider().padding(.horizontal, 10)
+                TopAppsView(monitor: model.appUsage)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                 Divider().padding(.horizontal, 10)
@@ -33,8 +37,14 @@ struct PanelView: View {
             }
         }
         .frame(width: 280)
-        .onAppear { model.metrics.setPanelOpen(true) }
-        .onDisappear { model.metrics.setPanelOpen(false) }
+        .onAppear {
+            model.metrics.setPanelOpen(true)
+            model.appUsage.start()
+        }
+        .onDisappear {
+            model.metrics.setPanelOpen(false)
+            model.appUsage.stop()
+        }
     }
 
     private var readings: some View {
@@ -71,6 +81,67 @@ struct PanelView: View {
     private func open(_ id: String) {
         NSApp.activate()
         openWindow(id: id)
+    }
+}
+
+private struct TopAppsView: View {
+    let monitor: AppUsageMonitor
+    @State private var sortByCPU = true
+
+    private var ranked: [AppUsage] {
+        (monitor.apps ?? []).sorted {
+            let left = sortByCPU ? ($0.cpuFraction ?? 0) : Double($0.memoryBytes)
+            let right = sortByCPU ? ($1.cpuFraction ?? 0) : Double($1.memoryBytes)
+            return left == right ? $0.id < $1.id : left > right
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Top apps").fontWeight(.medium)
+                Spacer()
+                Picker("Sort apps by", selection: $sortByCPU) {
+                    Text("CPU").tag(true)
+                    Text("RAM").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 100)
+            }
+            if monitor.apps == nil {
+                Text("App usage unavailable").foregroundStyle(.secondary)
+            } else if ranked.isEmpty {
+                Text("No readable apps").foregroundStyle(.secondary)
+            } else {
+                ForEach(ranked.prefix(3)) { usage in
+                    HStack(spacing: 6) {
+                        if let icon = NSRunningApplication(processIdentifier: usage.id)?.icon {
+                            Image(nsImage: icon).resizable().frame(width: 18, height: 18)
+                                .accessibilityHidden(true)
+                        }
+                        Text(usage.app.name).lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: 4)
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(sortByCPU ? Formatters.percent(usage.cpuFraction) : memory(usage.memoryBytes))
+                                .fontWeight(.medium)
+                            Text(sortByCPU ? memory(usage.memoryBytes) : Formatters.percent(usage.cpuFraction))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .monospacedDigit()
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("CPU \(Formatters.percent(usage.cpuFraction)), RAM \(memory(usage.memoryBytes))")
+                    }
+                }
+                Text(sortByCPU ? "CPU: 100% = one core · updates every second" : "App memory · updates every second")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func memory(_ bytes: UInt64) -> String {
+        if bytes >= 1_073_741_824 { return Formatters.memory(bytes) }
+        return "\(bytes / 1_048_576) MB"
     }
 }
 

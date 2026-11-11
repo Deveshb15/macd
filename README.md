@@ -24,6 +24,8 @@ macOS 15 or later, signed and notarized.
 
 - **Menu bar readout** — CPU temperature, memory used, and disk free, updated live and
   configurable per-metric.
+- **Top apps** — the three apps using the most CPU or RAM, with helper processes grouped
+  where possible. Shows both values and updates every second while the menu is open.
 - **Free Up Space** — previews what Mole would clean, grouped into plain-language
   categories with sizes, before anything is deleted. Lists what it skipped and why (open apps,
   admin-only caches).

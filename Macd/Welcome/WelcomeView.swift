@@ -240,7 +240,7 @@ private extension View {
 }
 
 /// A rounded rectangle with a small tip on top pointing at the menu bar item.
-struct BubbleShape: Shape {
+nonisolated struct BubbleShape: Shape {
     let tipX: CGFloat?
 
     func path(in rect: CGRect) -> Path {
@@ -449,7 +449,7 @@ private struct HatchBar: View {
     }
 }
 
-private struct CursorShape: Shape {
+nonisolated private struct CursorShape: Shape {
     func path(in rect: CGRect) -> Path {
         let w = rect.width, h = rect.height
         var path = Path()

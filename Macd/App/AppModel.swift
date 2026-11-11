@@ -11,6 +11,7 @@ final class AppModel {
 
     let settings: AppSettings
     let metrics: MetricsMonitor
+    let appUsage = AppUsageMonitor()
     let cleanFlow: CleanFlow
     let diskMap: DiskMapModel
     let moleVersion: String?
