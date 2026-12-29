@@ -37,6 +37,10 @@ nonisolated struct RemovalPlanner: Sendable {
         if path == "/" { return "the root of the disk can't be removed" }
         if id == DiskTree.root { return "the scanned folder itself can't be removed" }
         if path == home { return "your home folder can't be removed" }
+        // A refused delete still empties what it can on the way, so what holds a protected folder is protected too.
+        if let inside = ([home] + Self.systemTrees).first(where: { $0.hasPrefix(path + "/") }) {
+            return "it holds \(inside), which can't be removed"
+        }
         if path == home + "/Library" { return "~/Library holds every app's data and settings" }
         if !path.hasPrefix(home + "/"), let system = Self.systemTrees.first(where: { path == $0 || path.hasPrefix($0 + "/") }) {
             return "part of macOS under \(system)"

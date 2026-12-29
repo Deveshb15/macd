@@ -1,130 +1,121 @@
 import AppKit
-import Darwin
 import Observation
 
-nonisolated struct AppUsage: Identifiable, Sendable {
-    struct Identity: Sendable {
-        let pid: Int32
-        let name: String
-        let path: String
-    }
-
-    struct ProcessReading: Sendable {
-        let pid: Int32
-        let parent: Int32
-        let start: UInt64
-        let cpuNanoseconds: UInt64
-        let memoryBytes: UInt64
-        let path: String
-    }
-
-    let app: Identity
-    var cpuFraction: Double?
-    var memoryBytes: UInt64 = 0
-    var id: Int32 { app.pid }
-
-    static func summarize(
-        _ current: [ProcessReading], previous: [ProcessReading], elapsed: TimeInterval,
-        apps: [Identity]
-    ) -> [AppUsage] {
-        let processes = Dictionary(uniqueKeysWithValues: current.map { ($0.pid, $0) })
-        let prior = Dictionary(uniqueKeysWithValues: previous.map { ($0.pid, $0) })
-        let byPID = Dictionary(uniqueKeysWithValues: apps.map { ($0.pid, $0) })
-        let byPath = apps.sorted { $0.path.count > $1.path.count }
-        var totals: [Int32: AppUsage] = [:]
-
-        // shortcut: helpers outside the bundle with no app ancestor are omitted; use coalition accounting if needed.
-        for process in current {
-            var owner = byPID[process.pid] ?? byPath.first { process.path.hasPrefix($0.path + "/") }
-            var parent = process.parent
-            var visited: Set<Int32> = [process.pid]
-            while owner == nil, parent > 1, visited.insert(parent).inserted {
-                owner = byPID[parent]
-                guard let ancestor = processes[parent] else { break }
-                owner = owner ?? byPath.first { ancestor.path.hasPrefix($0.path + "/") }
-                parent = ancestor.parent
-            }
-            guard let owner else { continue }
-            var usage = totals[owner.pid] ?? AppUsage(app: owner)
-            usage.memoryBytes += process.memoryBytes
-            if elapsed > 0, let old = prior[process.pid], old.start == process.start,
-               process.cpuNanoseconds >= old.cpuNanoseconds {
-                let delta = Double(process.cpuNanoseconds - old.cpuNanoseconds)
-                usage.cpuFraction = (usage.cpuFraction ?? 0) + delta / (elapsed * 1_000_000_000)
-            }
-            totals[owner.pid] = usage
-        }
-        return Array(totals.values)
-    }
-
-    static func readProcesses() -> [ProcessReading]? {
-        let count = proc_listallpids(nil, 0)
-        guard count > 0 else { return nil }
-        var pids = [Int32](repeating: 0, count: Int(count) + 128)
-        let capacity = Int32(pids.count * MemoryLayout<Int32>.stride)
-        let filled = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, capacity) }
-        guard filled > 0 else { return nil }
-        return pids.prefix(min(Int(filled), pids.count)).compactMap { pid in
-            guard pid > 0 else { return nil }
-            var info = proc_bsdinfo()
-            let infoSize = Int32(MemoryLayout<proc_bsdinfo>.size)
-            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, infoSize) == infoSize else { return nil }
-            var usage = rusage_info_v2()
-            let result = withUnsafeMutablePointer(to: &usage) {
-                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
-                    proc_pid_rusage(pid, RUSAGE_INFO_V2, $0)
-                }
-            }
-            guard result == 0 else { return nil }
-            var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-            let pathSize = UInt32(path.count)
-            let pathLength = path.withUnsafeMutableBytes { proc_pidpath(pid, $0.baseAddress, pathSize) }
-            let executable = pathLength > 0
-                ? String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-                : ""
-            return ProcessReading(
-                pid: pid, parent: Int32(info.pbi_ppid), start: usage.ri_proc_start_abstime,
-                cpuNanoseconds: usage.ri_user_time + usage.ri_system_time,
-                memoryBytes: usage.ri_phys_footprint, path: executable
-            )
-        }
-    }
-}
-
-/// Process accounting runs off the main thread, only while the menu is visible.
+/// Works out what is using the Mac and why it is hot: every 15 s in the background for the
+/// graph and long-running work, every 2 s while the menu is open.
 @Observable
 final class AppUsageMonitor {
-    private(set) var apps: [AppUsage]? = []
+    static let idleInterval: Duration = .seconds(15)
+    static let panelInterval: Duration = .seconds(2)
+    /// Readings compare samples at least this far apart, so the list doesn't jump around.
+    static let window: TimeInterval = 5
+
+    private(set) var report: UsageReport?
+    private(set) var failed = false
+    private(set) var level: HeatLevel?
+    private(set) var cause: HeatCause?
+    private(set) var history = HeatHistory()
+
+    @ObservationIgnored private let snapshot: () -> MetricsSnapshot
+    @ObservationIgnored private let collector = UsageCollector()
+    @ObservationIgnored private var samples: [UsageSample] = []
+    /// When each started, in seconds since boot, so time asleep doesn't count.
+    @ObservationIgnored private var busySince: [UsageReport.BusyProcess: TimeInterval] = [:]
+    @ObservationIgnored private var activeSince: [UsageOwner: TimeInterval] = [:]
+    @ObservationIgnored private var unsavedPoints = 0
+    @ObservationIgnored private var isPanelOpen = false
     @ObservationIgnored private var loop: Task<Void, Never>?
+
+    init(snapshot: @escaping () -> MetricsSnapshot) {
+        self.snapshot = snapshot
+    }
 
     func start() {
         guard loop == nil else { return }
-        apps = []
+        history = .load()
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.history.save() }
+        }
+        startLoop()
+    }
+
+    func setPanelOpen(_ open: Bool) {
+        guard open != isPanelOpen else { return }
+        isPanelOpen = open
+        guard loop != nil else { return }
+        // Restart so the new cadence applies immediately.
+        loop?.cancel()
+        startLoop()
+    }
+
+    private func startLoop() {
         loop = Task { [weak self] in
-            var previous: [AppUsage.ProcessReading] = []
-            var previousTime = ProcessInfo.processInfo.systemUptime
             while !Task.isCancelled {
-                let identities = NSWorkspace.shared.runningApplications.compactMap { app -> AppUsage.Identity? in
-                    guard app.activationPolicy == .regular, let url = app.bundleURL else { return nil }
-                    return .init(pid: app.processIdentifier, name: app.localizedName ?? url.deletingPathExtension().lastPathComponent, path: url.path)
-                }
-                let readings = await Task.detached(priority: .utility) { AppUsage.readProcesses() }.value
-                guard !Task.isCancelled else { return }
-                let now = ProcessInfo.processInfo.systemUptime
                 guard let self else { return }
-                self.apps = readings.map {
-                    AppUsage.summarize($0, previous: previous, elapsed: now - previousTime, apps: identities)
-                }
-                previous = readings ?? []
-                previousTime = now
-                try? await Task.sleep(for: .seconds(1))
+                let sample = await self.collector.sample()
+                guard !Task.isCancelled else { return }
+                self.update(with: sample)
+                // A reading needs two samples, so the second one comes quickly after launch.
+                let soon = self.isPanelOpen || self.samples.count < 2
+                try? await Task.sleep(for: soon ? Self.panelInterval : Self.idleInterval)
             }
         }
     }
 
-    func stop() {
-        loop?.cancel()
-        loop = nil
-        apps = []
+    private func update(with sample: UsageSample?) {
+        let metrics = snapshot()
+        level = HeatLevel(
+            celsius: metrics.cpuTemperature, was: level,
+            thermalPressure: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+        )
+        failed = sample == nil
+        guard let sample else {
+            samples = []
+            report = nil
+            cause = nil
+            return
+        }
+        let baseline = samples.lastIndex { sample.time - $0.time >= Self.window } ?? 0
+        samples.removeFirst(min(baseline, samples.count))
+        samples.append(sample)
+        guard let report = UsageReport(from: samples[0], to: sample, memoryUsed: metrics.memory?.usedBytes) else { return }
+        self.report = report
+
+        let apps = NSWorkspace.shared.runningApplications
+        let front = apps.first(where: \.isActive)?.bundleURL?.path
+        let began = samples[0].time
+        // Work in the app being used is expected, so its time starts once it is in the background.
+        busySince = Dictionary(uniqueKeysWithValues: report.busy.compactMap { process in
+            if case .app(let path) = process.owner, path == front { return nil }
+            return (process, busySince[process] ?? began)
+        })
+        activeSince = Dictionary(uniqueKeysWithValues: report.rows.compactMap { row in
+            row.watts >= HeatCause.activeWatts ? (row.id, activeSince[row.id] ?? began) : nil
+        })
+        cause = HeatCause.find(
+            in: report, level: level, memoryPressure: Self.memoryPressure(), memory: metrics.memory,
+            busyFor: busySince.mapValues { sample.time - $0 }, activeFor: activeSince.mapValues { sample.time - $0 },
+            windowedApps: Set(apps.filter { $0.activationPolicy == .regular }.compactMap { $0.bundleURL?.path })
+        )
+
+        if let celsius = metrics.cpuTemperature {
+            let top = report.rows.max { $0.watts < $1.watts }?.id.name
+            if history.add(.init(date: .now, celsius: celsius, top: top)) {
+                unsavedPoints += 1
+                if unsavedPoints >= 10 {
+                    unsavedPoints = 0
+                    history.save()
+                }
+            }
+        }
+    }
+
+    /// Whether macOS itself says memory is tight: 1 is normal, 2 a warning, 4 critical.
+    private static func memoryPressure() -> Bool {
+        var level: Int32 = 1
+        var size = MemoryLayout<Int32>.size
+        return sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 && level > 1
     }
 }

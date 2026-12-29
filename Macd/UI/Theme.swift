@@ -1,57 +1,15 @@
 import SwiftUI
 
-/// mac'd stays close to native macOS: system materials and buttons, monospaced numbers,
-/// and colour only as a signal when something needs attention.
-enum Signal {
-    case normal, warning, critical
+/// mac'd stays close to native macOS: system materials, monospaced numbers, and no accent
+/// colour of its own. Colour comes from the icons of the apps it shows.
+struct Card: ViewModifier {
+    var prominent = false
 
-    var color: Color {
-        switch self {
-        case .normal: .primary
-        case .warning: .orange
-        case .critical: .red
-        }
-    }
-
-    static func temperature(_ celsius: Double?) -> Signal {
-        switch celsius ?? 0 {
-        case 90...: .critical
-        case 80...: .warning
-        default: .normal
-        }
-    }
-
-    static func memory(_ fraction: Double?) -> Signal {
-        (fraction ?? 0) >= 0.9 ? .warning : .normal
-    }
-
-    static func disk(free: Int64?, threshold: Int64?) -> Signal {
-        guard let free, let threshold else { return .normal }
-        return free < threshold ? .warning : .normal
-    }
-}
-
-/// A thin proportion bar. Neutral unless it signals a problem.
-///
-/// Uses concrete label colours rather than `.primary`: on the menu bar panel's vibrant
-/// material, hierarchical styles blend into each other and the fill disappears.
-struct Meter: View {
-    let fraction: Double
-    var signal: Signal = .normal
-
-    private static let label = Color(nsColor: .labelColor)
-
-    var body: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Self.label.opacity(0.14))
-                Capsule()
-                    .fill(signal == .normal ? Self.label.opacity(0.85) : signal.color)
-                    .frame(width: max(4, geometry.size.width * min(max(fraction, 0), 1)))
-            }
-        }
-        .frame(height: 5)
-        .animation(.easeOut(duration: 0.3), value: fraction)
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // A concrete label colour: hierarchical styles disappear on the menu's vibrant material.
+            .background(Color(nsColor: .labelColor).opacity(prominent ? 0.13 : 0.06), in: RoundedRectangle(cornerRadius: 11))
     }
 }
 

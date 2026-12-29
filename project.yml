@@ -28,8 +28,8 @@ targets:
       properties:
         CFBundleDisplayName: "mac'd"
         CFBundleName: "mac'd"
-        CFBundleShortVersionString: "0.1.2"
-        CFBundleVersion: "3"
+        CFBundleShortVersionString: "0.2.0"
+        CFBundleVersion: "4"
         LSMinimumSystemVersion: "15.0"
         LSUIElement: true
         LSApplicationCategoryType: public.app-category.utilities

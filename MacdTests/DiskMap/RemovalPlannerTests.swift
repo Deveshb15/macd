@@ -89,6 +89,8 @@ final class RemovalPlannerTests: XCTestCase {
         XCTAssertNotNil(p.refusal(for: id(tree, data + "/usr/local")))
         XCTAssertNotNil(p.refusal(for: id(tree, data + "/private/var/db")))
         XCTAssertNotNil(p.refusal(for: id(tree, data + "/Users/me")), "home")
+        XCTAssertNotNil(p.refusal(for: id(tree, data + "/Users")), "holds home")
+        XCTAssertNotNil(p.refusal(for: id(tree, data + "/private/var")), "holds a system tree")
         XCTAssertNotNil(p.refusal(for: id(tree, data + "/Users/me/Library")))
         XCTAssertNil(p.refusal(for: id(tree, data + "/Users/me/doc")))
         XCTAssertNil(p.refusal(for: id(tree, data + "/private/tmp")))

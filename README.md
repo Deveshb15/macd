@@ -24,8 +24,11 @@ macOS 15 or later, signed and notarized.
 
 - **Menu bar readout** — CPU temperature, memory used, and disk free, updated live and
   configurable per-metric.
-- **Top apps** — the three apps using the most CPU or RAM, with helper processes grouped
-  where possible. Shows both values and updates every second while the menu is open.
+- **Why it's hot** — the chip's temperature with today's graph, and a card naming the likely
+  cause when the Mac is warm or hot, working hard, low on memory, or something looks stuck.
+- **What's using it** — projects and apps by share of heat, CPU, GPU, or memory, with the tools
+  each project is running. Work started by a [T3 Code](https://github.com/pingdotgg/t3code) chat
+  counts under its project.
 - **Free Up Space** — previews what Mole would clean, grouped into plain-language
   categories with sizes, before anything is deleted. Lists what it skipped and why (open apps,
   admin-only caches).
@@ -43,7 +46,8 @@ macOS 15 or later, signed and notarized.
 - **Updates** — Check for Updates… in the menu. Every update is signature-checked before it
   installs.
 
-Requires macOS 15 or later. CPU temperature reads Apple Silicon's sensors directly.
+Requires macOS 15 or later. CPU temperature reads Apple Silicon's sensors directly. Shares of heat
+are estimates: macOS reports power per process, not heat.
 
 ## Privacy
 
@@ -59,6 +63,11 @@ Requires macOS 15 or later. CPU temperature reads Apple Silicon's sensors direct
 - The disk map's saved scan (file names and sizes) lives in
   `~/Library/Caches/com.devesh.macd/` and never leaves it. Delete that folder any time; the next
   open just scans again.
+
+- To group work by project, mac'd looks for one environment variable, `T3CODE_THREAD_ID`, in your
+  own processes and reads project names from T3 Code's local database without changing it.
+- The temperature graph (a day of temperatures and the name of the busiest project or app) lives in
+  the same Caches folder. Delete it any time.
 
 ## Install
 

@@ -11,7 +11,7 @@ final class AppModel {
 
     let settings: AppSettings
     let metrics: MetricsMonitor
-    let appUsage = AppUsageMonitor()
+    let appUsage: AppUsageMonitor
     let cleanFlow: CleanFlow
     let diskMap: DiskMapModel
     let moleVersion: String?
@@ -28,6 +28,7 @@ final class AppModel {
         self.settings = settings
         let disk = DiskReader()
         metrics = MetricsMonitor(temperature: TemperatureReader(), memory: MemoryReader(), disk: disk)
+        appUsage = AppUsageMonitor(snapshot: { [metrics] in metrics.snapshot })
         let runner = MoleRunner.bundled()
         cleanFlow = CleanFlow(runner: runner, freeSpace: { disk.diskUsage()?.freeBytes })
         diskMap = DiskMapModel(cache: DiskScanCache(), changes: FSEventsChangeTracker())
@@ -50,6 +51,7 @@ final class AppModel {
         guard !Self.isRunningTests else { return }
         notifications.configure()
         metrics.start()
+        appUsage.start()
         updater.start()
 
         NotificationCenter.default.addObserver(forName: AppDelegate.reopened, object: nil, queue: .main) { [weak self] _ in
