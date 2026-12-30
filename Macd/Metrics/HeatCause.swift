@@ -33,7 +33,7 @@ nonisolated struct HeatCause: Equatable, Sendable {
         busyFor: [UsageReport.BusyProcess: TimeInterval], activeFor: [UsageOwner: TimeInterval],
         windowedApps: Set<String>
     ) -> HeatCause? {
-        if memoryPressure, let row = report.rows.filter({ $0.id != .system }).max(by: { $0.memoryBytes < $1.memoryBytes }) {
+        if memoryPressure, let row = report.rows.filter({ $0.id != .system && $0.id != .unaccounted }).max(by: { $0.memoryBytes < $1.memoryBytes }) {
             let total = memory.map { " of \(Formatters.memory($0.totalBytes))" } ?? ""
             return .init(
                 owner: row.id, title: "Memory is running low",
@@ -45,7 +45,7 @@ nonisolated struct HeatCause: Equatable, Sendable {
         let stuck = busyFor.filter { process, seconds in
             switch process.owner {
             case .app, .tool: seconds >= stuckAfter
-            case .project, .liveVideo, .system: false
+            case .project, .liveVideo, .system, .unaccounted: false
             }
         }.max { $0.value < $1.value }
         if let stuck {
@@ -60,25 +60,34 @@ nonisolated struct HeatCause: Equatable, Sendable {
         }
 
         let ranked = report.rows.sorted { ($0.watts, $0.cpu) > ($1.watts, $1.cpu) }
-        let named = ranked.first { $0.id != .system }
-        // macOS's own share can't be broken down further, so anything with a real share is named first.
-        let nameable = named.flatMap { $0.heat ?? 0 >= Self.nameableShare ? $0 : nil }
-        guard let top = nameable ?? ranked.first else { return nil }
+        // macOS's own share and the unidentified one can't be broken down further, so anything with a real
+        // share is named first. A share of a quiet Mac is still quiet, so it also needs real power.
+        let named = ranked.first {
+            $0.id != .system && $0.id != .unaccounted && $0.watts >= Self.activeWatts && $0.heat ?? 0 >= Self.nameableShare
+        }
+        guard let top = named ?? ranked.first else { return nil }
+        // Temperature lags minutes behind the work that caused it.
+        if level != nil, level != .cool, top.watts < Self.activeWatts {
+            return .init(owner: .system, title: "Your Mac is cooling down", detail: "Nothing is working hard right now")
+        }
         let action: String
         if level == .hot {
             action = "is heating your Mac"
         } else if level == .warm {
             action = "is warming your Mac"
-        } else if top.id != .system, top.watts >= workingWatts {
+        } else if top.id != .system, top.id != .unaccounted, top.watts >= workingWatts {
             action = "is working hard"
         } else {
             return nil
         }
         var subject = top.id.name
         var detail: [String] = []
-        if case .project(let project) = top.id, let tool = top.tools.first {
-            subject = tool
-            detail.append(project)
+        if top.id == .unaccounted {
+            subject = "Background work"
+            detail.append("mac'd can't tell what")
+        } else if top.id == .system || top.id.isProject, let tool = top.tools.first {
+            // How much each tool did isn't tracked over time, so the project is the one named.
+            detail.append(tool)
         }
         if let heat = top.heat { detail.append("\(Formatters.percent(heat)) of the heat") }
         if let seconds = activeFor[top.id], seconds >= 60 { detail.append("for \(duration(seconds))") }

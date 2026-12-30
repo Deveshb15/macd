@@ -15,15 +15,26 @@ nonisolated struct ProcessReading: Sendable {
     /// The project of the T3 Code chat that started it, if one did.
     let project: String?
     let cpuNanoseconds: UInt64
+    /// CPU time of children that have exited and been collected, such as a compiler a build started.
+    var childCpuNanoseconds: UInt64 = 0
     let energyNanojoules: UInt64
     let memoryBytes: UInt64
+    /// False for processes read through `ps`, which has no energy reading.
+    var metered = true
+}
+
+/// One process's connection to the GPU. A process can open and close several.
+nonisolated struct GPUClient: Sendable {
+    let pid: Int32
+    let nanoseconds: UInt64
 }
 
 nonisolated struct UsageSample: Sendable {
     let time: TimeInterval
     let processes: [ProcessReading]
-    /// GPU nanoseconds by process. Includes system processes whose other readings are private.
-    let gpu: [Int32: UInt64]?
+    /// GPU time by connection, so one closing doesn't look like negative work. Includes system
+    /// processes whose other readings are private.
+    let gpu: [UInt64: GPUClient]?
     let cpuTicks: (busy: UInt64, total: UInt64)?
     let chip: ChipEnergy?
 }
@@ -53,18 +64,20 @@ actor UsageCollector {
     }
 
     func sample() -> UsageSample? {
+        // Taken first, so a process that starts during the scan counts as new next time.
+        let time = ProcessInfo.processInfo.systemUptime
         guard var processes = readProcesses() else { return nil }
+        processes += Self.otherUsersProcesses(skipping: Set(processes.map(\.pid)))
         let gpu = Self.gpuTime()
-        // Only GPU time is public for system processes such as the one that draws the screen.
         let readable = Set(processes.map(\.pid))
-        for pid in (gpu ?? [:]).keys where !readable.contains(pid) {
+        for pid in Set((gpu ?? [:]).values.map(\.pid)) where !readable.contains(pid) {
             processes.append(ProcessReading(
                 pid: pid, parent: 1, responsible: pid, start: 0, path: Self.path(of: pid), project: nil,
                 cpuNanoseconds: 0, energyNanojoules: 0, memoryBytes: 0
             ))
         }
         return UsageSample(
-            time: ProcessInfo.processInfo.systemUptime, processes: processes,
+            time: time, processes: processes,
             gpu: gpu, cpuTicks: Self.cpuTicks(), chip: chip?.read()
         )
     }
@@ -100,11 +113,48 @@ actor UsageCollector {
                 path: path, project: thread.map { project(of: $0, pid: pid) },
                 // Reported in clock ticks, which are not nanoseconds on Apple Silicon.
                 cpuNanoseconds: UInt64(Double(usage.ri_user_time + usage.ri_system_time) * nanosecondsPerTick),
+                childCpuNanoseconds: UInt64(Double(usage.ri_child_user_time + usage.ri_child_system_time) * nanosecondsPerTick),
                 energyNanojoules: usage.ri_energy_nj, memoryBytes: usage.ri_phys_footprint
             )
         }
         threads = seen
         return readings
+    }
+
+    /// Root's and other users' processes, such as the one that draws the screen, can't be read by a
+    /// normal user. `ps` can, because it runs as root. It gives CPU time and memory, not energy.
+    private static func otherUsersProcesses(skipping readable: Set<Int32>) -> [ProcessReading] {
+        let ps = Process()
+        ps.executableURL = URL(filePath: "/bin/ps")
+        ps.arguments = ["-Axo", "pid=,ppid=,rss=,time=,comm="]
+        let output = Pipe()
+        ps.standardOutput = output
+        ps.standardError = FileHandle.nullDevice
+        guard (try? ps.run()) != nil else { return [] }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        ps.waitUntilExit()
+        guard ps.terminationStatus == 0 else { return [] }
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { line in
+            let fields = line.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: true)
+            guard fields.count == 5, let pid = Int32(fields[0]), !readable.contains(pid),
+                  let parent = Int32(fields[1]), let kilobytes = UInt64(fields[2]), let cpu = cpuSeconds(fields[3])
+            else { return nil }
+            // ponytail: ps gives no start time finer than a second, so a reused PID is told apart by path only.
+            return ProcessReading(
+                pid: pid, parent: parent, responsible: pid, start: 0, path: String(fields[4]), project: nil,
+                cpuNanoseconds: UInt64(cpu * 1e9), energyNanojoules: 0, memoryBytes: kilobytes * 1024, metered: false
+            )
+        }
+    }
+
+    /// "61:02.49" or "1:01:02.49".
+    static func cpuSeconds<S: StringProtocol>(_ text: S) -> Double? {
+        var seconds = 0.0
+        for part in text.split(separator: ":") {
+            guard let value = Double(part) else { return nil }
+            seconds = seconds * 60 + value
+        }
+        return seconds
     }
 
     private static func path(of pid: Int32) -> String {
@@ -164,12 +214,12 @@ actor UsageCollector {
 
     // MARK: Whole-Mac readings
 
-    private static func gpuTime() -> [Int32: UInt64]? {
+    private static func gpuTime() -> [UInt64: GPUClient]? {
         var services: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &services) == KERN_SUCCESS
         else { return nil }
         defer { IOObjectRelease(services) }
-        var totals: [Int32: UInt64] = [:]
+        var totals: [UInt64: GPUClient] = [:]
         while case let service = IOIteratorNext(services), service != 0 {
             defer { IOObjectRelease(service) }
             var clients: io_iterator_t = 0
@@ -183,9 +233,10 @@ actor UsageCollector {
                     let pid = Int32(creator.dropFirst(4).prefix { $0 != "," }),
                     let usage = property("AppUsage", of: client) as? [[String: Any]]
                 else { continue }
-                for entry in usage {
-                    totals[pid, default: 0] += (entry["accumulatedGPUTime"] as? NSNumber)?.uint64Value ?? 0
-                }
+                var id: UInt64 = 0
+                guard IORegistryEntryGetRegistryEntryID(client, &id) == KERN_SUCCESS else { continue }
+                let nanoseconds = usage.reduce(0) { $0 + ((($1["accumulatedGPUTime"] as? NSNumber)?.uint64Value) ?? 0) }
+                totals[id] = GPUClient(pid: pid, nanoseconds: nanoseconds)
             }
         }
         return totals.isEmpty ? nil : totals

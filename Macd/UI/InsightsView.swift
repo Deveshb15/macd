@@ -167,6 +167,7 @@ private struct OwnerIcon: View {
         case .tool: NSWorkspace.shared.icon(for: .unixExecutable)
         case .liveVideo: NSWorkspace.shared.icon(forFile: "/System/Applications/FaceTime.app")
         case .system: NSWorkspace.shared.icon(forFile: "/System/Library/CoreServices/Finder.app")
+        case .unaccounted: NSImage(systemSymbolName: "questionmark.circle.fill", accessibilityDescription: nil) ?? NSImage()
         }
     }
 }

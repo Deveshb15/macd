@@ -9,8 +9,14 @@ nonisolated enum UsageOwner: Hashable, Sendable {
     case tool(String)
     /// The macOS service behind FaceTime calls and screen sharing. It doesn't say which of them it is for.
     case liveVideo
-    /// macOS itself, plus everything that can't be read per process.
+    /// macOS itself.
     case system
+    /// What the whole-Mac readings show that no process accounts for.
+    case unaccounted
+
+    var isProject: Bool {
+        if case .project = self { true } else { false }
+    }
 
     var name: String {
         switch self {
@@ -18,6 +24,7 @@ nonisolated enum UsageOwner: Hashable, Sendable {
         case .app(let path): Tool.displayName(((path as NSString).lastPathComponent as NSString).deletingPathExtension)
         case .liveVideo: "Live video"
         case .system: "macOS"
+        case .unaccounted: "Unidentified"
         }
     }
 }
@@ -63,12 +70,13 @@ nonisolated struct UsageReport: Sendable {
         let before = Dictionary(uniqueKeysWithValues: old.processes.map { ($0.pid, $0) })
         let current = Dictionary(uniqueKeysWithValues: new.processes.map { ($0.pid, $0) })
 
-        // A process whose GPU handle closed can report less than before; that is not negative use.
+        // A connection opened since the last sample did all its work in between. One that closed
+        // takes its last slice with it.
         var gpuTime: [Int32: Double] = [:]
         if let was = old.gpu, let now = new.gpu {
-            for (pid, total) in now {
-                let start = was[pid] ?? 0
-                if total > start { gpuTime[pid] = Double(total - start) / 1e9 }
+            for (id, client) in now {
+                let start = was[id]?.nanoseconds ?? 0
+                if client.nanoseconds > start { gpuTime[client.pid, default: 0] += Double(client.nanoseconds - start) / 1e9 }
             }
         }
         let gpuTotal = gpuTime.values.reduce(0, +)
@@ -79,25 +87,61 @@ nonisolated struct UsageReport: Sendable {
             gpuWatts = (now.gpu - was.gpu) / elapsed
         }
 
-        var byOwner: [UsageOwner: UsageRow] = [.system: UsageRow(id: .system)]
+        // A child that was sampled and then exited joins its parent's child total with its whole life,
+        // its children's, and those of its children that exited with it. Only the part since the last
+        // sample is new.
+        let vanished = old.processes.filter { current[$0.pid].map(Self.same($0)) != true }
+        let vanishedChildren = Dictionary(grouping: vanished, by: \.parent)
+        func known(_ process: ProcessReading, _ visited: Set<Int32> = []) -> UInt64 {
+            guard !visited.contains(process.pid) else { return 0 }
+            return (vanishedChildren[process.pid] ?? []).reduce(process.cpuNanoseconds + process.childCpuNanoseconds) {
+                $0 + known($1, visited.union([process.pid]))
+            }
+        }
+        var counted: [Int32: UInt64] = [:]
+        for process in vanished { counted[process.parent, default: 0] += known(process) }
+
+        var byOwner: [UsageOwner: UsageRow] = [.system: UsageRow(id: .system), .unaccounted: UsageRow(id: .unaccounted)]
         var tools: [UsageOwner: [Tool: (watts: Double, memory: UInt64)]] = [:]
+        // CPU joules by owner and tool. The chip's CPU power is shared out in proportion to them.
+        var energy: [UsageOwner: Double] = [:]
+        var toolEnergy: [UsageOwner: [Tool: Double]] = [:]
+        func addEnergy(_ joules: Double, to owner: UsageOwner, tool: Tool?) {
+            energy[owner, default: 0] += joules
+            if let tool, tool.name != owner.name { toolEnergy[owner, default: [:]][tool, default: 0] += joules }
+        }
+        var exited: [(owner: UsageOwner, tool: Tool?, seconds: Double)] = []
+        var unmetered: [(owner: UsageOwner, tool: Tool?, seconds: Double)] = []
+        var measured = (seconds: 0.0, joules: 0.0)
+        var gpuGiven = 0.0
         for process in new.processes {
             var cpuSeconds = 0.0
-            var watts = 0.0
-            let earlier = before[process.pid].flatMap { $0.start == process.start ? $0 : nil }
+            var joules = 0.0
+            let earlier = before[process.pid].flatMap { Self.same($0)(process) ? $0 : nil }
             // Something that started since the last sample did all its work in between.
             if earlier != nil || process.start >= old.time {
                 let cpuBefore = earlier?.cpuNanoseconds ?? 0
                 let energyBefore = earlier?.energyNanojoules ?? 0
                 if process.cpuNanoseconds > cpuBefore { cpuSeconds = Double(process.cpuNanoseconds - cpuBefore) / 1e9 }
-                if process.energyNanojoules > energyBefore {
-                    watts = Double(process.energyNanojoules - energyBefore) / 1e9 / elapsed
+                if process.energyNanojoules > energyBefore { joules = Double(process.energyNanojoules - energyBefore) / 1e9 }
+                if process.metered {
+                    measured.seconds += cpuSeconds
+                    measured.joules += joules
                 }
             }
+            var childSeconds = 0.0
+            if earlier != nil || process.start >= old.time {
+                let known = (earlier?.childCpuNanoseconds ?? 0) + (counted[process.pid] ?? 0)
+                if process.childCpuNanoseconds > known { childSeconds = Double(process.childCpuNanoseconds - known) / 1e9 }
+            }
             let gpuSeconds = gpuTime.removeValue(forKey: process.pid) ?? 0
-            if gpuTotal > 0 { watts += gpuWatts * gpuSeconds / gpuTotal }
+            let watts = gpuTotal > 0 ? gpuWatts * gpuSeconds / gpuTotal : 0
+            gpuGiven += watts
 
             let owner = Self.owner(of: process, in: current)
+            let tool = Tool(path: process.path)
+            if childSeconds > 0 { exited.append((owner, tool, childSeconds)) }
+            if process.metered { addEnergy(joules, to: owner, tool: tool) } else if cpuSeconds > 0 { unmetered.append((owner, tool, cpuSeconds)) }
             var row = byOwner[owner] ?? UsageRow(id: owner)
             row.watts += watts
             row.cpu += cpuSeconds / elapsed / Double(cores)
@@ -107,28 +151,66 @@ nonisolated struct UsageReport: Sendable {
             if cpuSeconds / elapsed >= Self.busyCores {
                 busy.append(BusyProcess(pid: process.pid, start: process.start, owner: owner))
             }
-            if let tool = Tool(path: process.path), tool.name != owner.name {
+            if let tool, tool.name != owner.name {
                 let sum = tools[owner]?[tool] ?? (0, 0)
                 tools[owner, default: [:]][tool] = (sum.watts + watts, sum.memory + process.memoryBytes)
             }
         }
 
-        // macOS takes whatever the whole-Mac readings show that no readable process accounts for.
+        // ponytail: macOS keeps no energy for exited processes, ones read through ps, or work no process
+        // accounts for, so they weigh the average joules per CPU second of the processes it measured.
+        // Off when the mix of fast and efficiency cores differs.
+        let joulesPerSecond = measured.seconds > 0 && measured.joules > 0 ? measured.joules / measured.seconds : 1
+        var wholeCPU: Double?
         if let was = old.cpuTicks, let now = new.cpuTicks, now.total > was.total, now.busy >= was.busy {
-            let total = Double(now.busy - was.busy) / Double(now.total - was.total)
+            wholeCPU = Double(now.busy - was.busy) / Double(now.total - was.total)
+        }
+        // Exited children can only explain CPU no running process accounts for. A child reaped by a
+        // process other than its parent can make them claim more.
+        let claimed = exited.reduce(0) { $0 + $1.seconds } / elapsed / Double(cores)
+        let unexplained = wholeCPU.map { max(0, $0 - byOwner.values.reduce(0) { $0 + $1.cpu }) }
+        let scale = unexplained.map { claimed > $0 ? $0 / claimed : 1 } ?? 1
+        for (owner, tool, all) in exited {
+            let seconds = all * scale
+            byOwner[owner]!.cpu += seconds / elapsed / Double(cores)
+            addEnergy(joulesPerSecond * seconds, to: owner, tool: tool)
+        }
+        for (owner, tool, seconds) in unmetered { addEnergy(joulesPerSecond * seconds, to: owner, tool: tool) }
+
+        // Whatever the whole-Mac readings show that no process accounts for stays unidentified.
+        if let total = wholeCPU {
             cpu = total
-            byOwner[.system]!.cpu += max(0, total - byOwner.values.reduce(0) { $0 + $1.cpu })
+            let left = max(0, total - byOwner.values.reduce(0) { $0 + $1.cpu })
+            byOwner[.unaccounted]!.cpu += left
+            addEnergy(joulesPerSecond * left * elapsed * Double(cores), to: .unaccounted, tool: nil)
         }
         if old.gpu != nil, new.gpu != nil {
             gpu = min(1, gpuTotal / elapsed)
-            byOwner[.system]!.gpu += gpuTime.values.reduce(0, +) / elapsed
+            let unnamed = gpuTime.values.reduce(0, +)
+            byOwner[.unaccounted]!.gpu += unnamed / elapsed
+            if gpuTotal > 0 {
+                byOwner[.unaccounted]!.watts += gpuWatts * unnamed / gpuTotal
+                gpuGiven += gpuWatts * unnamed / gpuTotal
+            }
+            // Work on several GPU queues at once can add up to more than the time that passed.
+            for owner in byOwner.keys { byOwner[owner]!.gpu = min(1, byOwner[owner]!.gpu) }
         }
         if let memoryUsed {
             let read = byOwner.values.reduce(0) { $0 + $1.memoryBytes }
+            // Mostly the kernel's own and wired memory.
             byOwner[.system]!.memoryBytes += memoryUsed > read ? memoryUsed - read : 0
         }
-        if let chipWatts {
-            byOwner[.system]!.watts += max(0, chipWatts - byOwner.values.reduce(0) { $0 + $1.watts })
+        // The rest of the chip's power, idle and memory power included, goes with the CPU work.
+        // Without the chip's reading, each process's own energy is all there is.
+        let pool = chipWatts.map { max(0, $0 - gpuGiven) }
+        let totalEnergy = energy.values.reduce(0, +)
+        let perJoule = pool.map { totalEnergy > 0 ? $0 / totalEnergy : 0 } ?? 1 / elapsed
+        for (owner, joules) in energy { byOwner[owner, default: UsageRow(id: owner)].watts += joules * perJoule }
+        for (owner, all) in toolEnergy {
+            for (tool, joules) in all { tools[owner]?[tool]?.watts += joules * perJoule }
+        }
+        if let pool, totalEnergy == 0 { byOwner[.unaccounted]!.watts += pool }
+        if chipWatts != nil {
             let total = byOwner.values.reduce(0) { $0 + $1.watts }
             if total > 0 {
                 for owner in byOwner.keys { byOwner[owner]!.heat = byOwner[owner]!.watts / total }
@@ -179,6 +261,11 @@ nonisolated struct UsageReport: Sendable {
         return nil
     }
 
+    /// The same process in two samples. `ps` gives no start time, so its readings match on path too.
+    private static func same(_ a: ProcessReading) -> (ProcessReading) -> Bool {
+        { $0.start == a.start && (a.metered || $0.path == a.path) }
+    }
+
     private static func program(at path: String) -> UsageOwner {
         if let app = Tool.bundle(in: path) { return .app(app) }
         return .tool(Tool(path: path)?.name ?? (path as NSString).lastPathComponent)
@@ -207,7 +294,15 @@ nonisolated struct Tool: Hashable, Sendable {
         "opencode": "OpenCode", "adb": "Android tools",
     ]
 
-    /// `nil` for macOS's own helpers, which say nothing about what is being done.
+    /// macOS services whose work people would recognise.
+    private static let services = [
+        "mds": "Spotlight", "mds_stores": "Spotlight", "mdworker": "Spotlight", "mdworker_shared": "Spotlight",
+        "backupd": "Time Machine", "softwareupdated": "Software Update", "XprotectService": "Malware scan",
+        "XProtectPluginService": "Malware scan", "photoanalysisd": "Photos analysis", "mediaanalysisd": "Photos analysis",
+        "bird": "iCloud sync", "cloudd": "iCloud sync", "duetexpertd": "Siri suggestions", "siriknowledged": "Siri suggestions",
+    ]
+
+    /// `nil` for other macOS helpers, which say nothing about what is being done.
     init?(path: String) {
         if path.contains("/CoreSimulator") {
             self.init(name: "iOS Simulator", app: nil)
@@ -215,6 +310,8 @@ nonisolated struct Tool: Hashable, Sendable {
             self.init(name: "Web page", app: nil)
         } else if path.hasSuffix("/WindowServer") {
             self.init(name: "Drawing the screen", app: nil)
+        } else if UsageReport.isSystem(path), let name = Self.services[(path as NSString).lastPathComponent] {
+            self.init(name: name, app: nil)
         } else if path.isEmpty || UsageReport.isSystem(path) {
             return nil
         } else if let app = Self.bundle(in: path) {

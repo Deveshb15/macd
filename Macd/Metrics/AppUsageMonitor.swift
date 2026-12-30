@@ -73,6 +73,9 @@ final class AppUsageMonitor {
         failed = sample == nil
         guard let sample else {
             samples = []
+            // Nothing is known about the gap, so nothing counts as continuous across it.
+            busySince = [:]
+            activeSince = [:]
             report = nil
             cause = nil
             return

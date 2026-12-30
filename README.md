@@ -47,7 +47,9 @@ macOS 15 or later, signed and notarized.
   installs.
 
 Requires macOS 15 or later. CPU temperature reads Apple Silicon's sensors directly. Shares of heat
-are estimates: macOS reports power per process, not heat.
+are estimates: macOS reports power per process, not heat. It reports no power at all for processes that
+have exited or that belong to other users, which mac'd reads with Apple's `/bin/ps`, so their share is
+estimated from CPU time. Work no process accounts for is shown as Unidentified.
 
 ## Privacy
 
